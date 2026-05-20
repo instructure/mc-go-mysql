@@ -1,0 +1,23 @@
+# .security.yml
+schema_version: 1
+
+tier: T3
+
+owners:
+  team: "@instructure/mastery-connect"
+  champion: "daniel.takacs@instructure.com"
+  slack: "#mc-engineering, #ag-beast"
+
+data_classification:
+  - internal
+
+exposure: library
+
+languages:
+  - go
+  - shell
+
+integration:
+  jira_project: MCE
+  snyk_org: GH-instructure
+  snyk_project: mc-go-mysql
