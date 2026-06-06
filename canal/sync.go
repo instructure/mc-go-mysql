@@ -1,16 +1,15 @@
 package canal
 
 import (
-	"fmt"
-	"sync/atomic"
+	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/instructure/mc-go-mysql/mysql"
 	"github.com/instructure/mc-go-mysql/replication"
 	"github.com/instructure/mc-go-mysql/schema"
+	"github.com/instructure/mc-go-mysql/utils"
 	"github.com/pingcap/errors"
-	"github.com/pingcap/tidb/parser/ast"
+	"github.com/pingcap/tidb/pkg/parser/ast"
 )
 
 func (c *Canal) startSyncer() (*replication.BinlogStreamer, error) {
@@ -21,17 +20,16 @@ func (c *Canal) startSyncer() (*replication.BinlogStreamer, error) {
 		if err != nil {
 			return nil, errors.Errorf("start sync replication at binlog %v error %v", pos, err)
 		}
-		c.cfg.Logger.Infof("start sync binlog at binlog file %v", pos)
-		return s, nil
-	} else {
-		gsetClone := gset.Clone()
-		s, err := c.syncer.StartSyncGTID(gset)
-		if err != nil {
-			return nil, errors.Errorf("start sync replication at GTID set %v error %v", gset, err)
-		}
-		c.cfg.Logger.Infof("start sync binlog at GTID set %v", gsetClone)
+		c.cfg.Logger.Info("start sync binlog at binlog file", slog.Any("pos", pos))
 		return s, nil
 	}
+	gsetClone := gset.Clone()
+	s, err := c.syncer.StartSyncGTID(gset)
+	if err != nil {
+		return nil, errors.Errorf("start sync replication at GTID set %v error %v", gset, err)
+	}
+	c.cfg.Logger.Info("start sync binlog at GTID set", slog.Any("gset", gsetClone))
+	return s, nil
 }
 
 func (c *Canal) runSyncBinlog() error {
@@ -39,9 +37,6 @@ func (c *Canal) runSyncBinlog() error {
 	if err != nil {
 		return err
 	}
-
-	savePos := false
-	force := false
 
 	for {
 		ev, err := s.GetEvent(c.ctx)
@@ -52,132 +47,144 @@ func (c *Canal) runSyncBinlog() error {
 		// Update the delay between the Canal and the Master before the handler hooks are called
 		c.updateReplicationDelay(ev)
 
-		// If log pos equals zero then the received event is a fake rotate event and
-		// contains only a name of the next binlog file
-		// See https://github.com/mysql/mysql-server/blob/8e797a5d6eb3a87f16498edcb7261a75897babae/sql/rpl_binlog_sender.h#L235
-		// and https://github.com/mysql/mysql-server/blob/8cc757da3d87bf4a1f07dcfb2d3c96fed3806870/sql/rpl_binlog_sender.cc#L899
-		if ev.Header.LogPos == 0 {
-			switch e := ev.Event.(type) {
-			case *replication.RotateEvent:
+		switch e := ev.Event.(type) {
+		case *replication.RotateEvent:
+			// If the timestamp equals zero, the received rotate event is a fake rotate event
+			// and contains only the name of the next binlog file. Its log position should be
+			// ignored.
+			// See https://github.com/mysql/mysql-server/blob/8e797a5d6eb3a87f16498edcb7261a75897babae/sql/rpl_binlog_sender.h#L235
+			// and https://github.com/mysql/mysql-server/blob/8cc757da3d87bf4a1f07dcfb2d3c96fed3806870/sql/rpl_binlog_sender.cc#L899
+			if ev.Header.Timestamp == 0 {
 				fakeRotateLogName := string(e.NextLogName)
-				c.cfg.Logger.Infof("received fake rotate event, next log name is %s", e.NextLogName)
+				c.cfg.Logger.Info("received fake rotate event", slog.String("nextLogName", string(e.NextLogName)))
+
 				if fakeRotateLogName != c.master.Position().Name {
 					c.cfg.Logger.Info("log name changed, the fake rotate event will be handled as a real rotate event")
 				} else {
 					continue
 				}
-			default:
-				continue
 			}
 		}
 
-		savePos = false
-		force = false
-		pos := c.master.Position()
+		err = c.handleEvent(ev)
+		if err != nil {
+			return err
+		}
+	}
+}
 
-		curPos := pos.Pos
+func (c *Canal) handleEvent(ev *replication.BinlogEvent) error {
+	savePos := false
+	force := false
+	pos := c.master.Position()
+	var err error
 
-		// next binlog pos
-		pos.Pos = ev.Header.LogPos
+	curPos := pos.Pos
 
-		// We only save position with RotateEvent and XIDEvent.
-		// For RowsEvent, we can't save the position until meeting XIDEvent
-		// which tells the whole transaction is over.
-		// TODO: If we meet any DDL query, we must save too.
-		switch e := ev.Event.(type) {
-		case *replication.RotateEvent:
-			pos.Name = string(e.NextLogName)
-			pos.Pos = uint32(e.Position)
-			c.cfg.Logger.Infof("rotate binlog to %s", pos)
-			savePos = true
-			force = true
-			if err = c.eventHandler.OnRotate(ev.Header, e); err != nil {
+	// next binlog pos
+	pos.Pos = ev.Header.LogPos
+
+	// We only save position with RotateEvent and XIDEvent.
+	// For RowsEvent, we can't save the position until meeting XIDEvent
+	// which tells the whole transaction is over.
+	// TODO: If we meet any DDL query, we must save too.
+	switch e := ev.Event.(type) {
+	case *replication.RotateEvent:
+		pos.Name = string(e.NextLogName)
+		pos.Pos = uint32(e.Position)
+		c.cfg.Logger.Info("rotate binlog", slog.Any("pos", pos))
+		savePos = true
+		force = true
+		if err = c.eventHandler.OnRotate(ev.Header, e); err != nil {
+			return errors.Trace(err)
+		}
+	case *replication.RowsEvent:
+		// we only focus row based event
+		if err := c.handleRowsEvent(ev); err != nil {
+			c.cfg.Logger.Error("handle rows event", slog.String("file", pos.Name), slog.Uint64("position", uint64(curPos)), slog.Any("error", err))
+			return errors.Trace(err)
+		}
+		return nil
+	case *replication.TransactionPayloadEvent:
+		// handle subevent row by row
+		ev := ev.Event.(*replication.TransactionPayloadEvent)
+		for _, subEvent := range ev.Events {
+			err = c.handleEvent(subEvent)
+			if err != nil {
+				c.cfg.Logger.Error("handle transaction payload subevent", slog.String("file", pos.Name), slog.Uint64("position", uint64(curPos)), slog.Any("error", err))
 				return errors.Trace(err)
 			}
-		case *replication.RowsEvent:
-			// we only focus row based event
-			err = c.handleRowsEvent(ev)
-			if err != nil {
-				e := errors.Cause(err)
-				// if error is not ErrExcludedTable or ErrTableNotExist or ErrMissingTableMeta, stop canal
-				if e != ErrExcludedTable &&
-					e != schema.ErrTableNotExist &&
-					e != schema.ErrMissingTableMeta {
-					c.cfg.Logger.Errorf("handle rows event at (%s, %d) error %v", pos.Name, curPos, err)
+		}
+		return nil
+	case *replication.XIDEvent:
+		savePos = true
+		// try to save the position later
+		if err := c.eventHandler.OnXID(ev.Header, pos); err != nil {
+			return errors.Trace(err)
+		}
+		if e.GSet != nil {
+			c.master.UpdateGTIDSet(e.GSet)
+		}
+	case *replication.MariadbGTIDEvent:
+		if err := c.eventHandler.OnGTID(ev.Header, e); err != nil {
+			return errors.Trace(err)
+		}
+	case *replication.GTIDEvent:
+		if err := c.eventHandler.OnGTID(ev.Header, e); err != nil {
+			return errors.Trace(err)
+		}
+	case *replication.RowsQueryEvent:
+		if err := c.eventHandler.OnRowsQueryEvent(e); err != nil {
+			return errors.Trace(err)
+		}
+	case *replication.QueryEvent:
+		stmts, _, err := c.parser.Parse(string(e.Query), "", "")
+		if err != nil {
+			// The parser does not understand all syntax.
+			// For example, it won't parse [CREATE|DROP] TRIGGER statements.
+			c.cfg.Logger.Error("error parsing query, will skip this event", slog.String("query", string(e.Query)), slog.Any("error", err))
+			return nil
+		}
+		if len(stmts) > 0 {
+			savePos = true
+		}
+		for _, stmt := range stmts {
+			nodes := parseStmt(stmt)
+			for _, node := range nodes {
+				if node.db == "" {
+					node.db = string(e.Schema)
+				}
+				if err = c.updateTable(ev.Header, node.db, node.table); err != nil {
 					return errors.Trace(err)
 				}
 			}
-			continue
-		case *replication.XIDEvent:
-			savePos = true
-			// try to save the position later
-			if err := c.eventHandler.OnXID(ev.Header, pos); err != nil {
-				return errors.Trace(err)
-			}
-			if e.GSet != nil {
-				c.master.UpdateGTIDSet(e.GSet)
-			}
-		case *replication.MariadbGTIDEvent:
-			// try to save the GTID later
-			gtid, err := mysql.ParseMariadbGTIDSet(e.GTID.String())
-			if err != nil {
-				return errors.Trace(err)
-			}
-			if err := c.eventHandler.OnGTID(ev.Header, gtid); err != nil {
-				return errors.Trace(err)
-			}
-		case *replication.GTIDEvent:
-			u, _ := uuid.FromBytes(e.SID)
-			gtid, err := mysql.ParseMysqlGTIDSet(fmt.Sprintf("%s:%d", u.String(), e.GNO))
-			if err != nil {
-				return errors.Trace(err)
-			}
-			if err := c.eventHandler.OnGTID(ev.Header, gtid); err != nil {
-				return errors.Trace(err)
-			}
-		case *replication.QueryEvent:
-			stmts, _, err := c.parser.Parse(string(e.Query), "", "")
-			if err != nil {
-				c.cfg.Logger.Errorf("parse query(%s) err %v, will skip this event", e.Query, err)
-				continue
-			}
-			for _, stmt := range stmts {
-				nodes := parseStmt(stmt)
-				for _, node := range nodes {
-					if node.db == "" {
-						node.db = string(e.Schema)
-					}
-					if err = c.updateTable(ev.Header, node.db, node.table); err != nil {
-						return errors.Trace(err)
-					}
-				}
-				if len(nodes) > 0 {
-					savePos = true
-					force = true
-					// Now we only handle Table Changed DDL, maybe we will support more later.
-					if err = c.eventHandler.OnDDL(ev.Header, pos, e); err != nil {
-						return errors.Trace(err)
-					}
+			if len(nodes) > 0 {
+				force = true
+				// Now we only handle Table Changed DDL, maybe we will support more later.
+				if err = c.eventHandler.OnDDL(ev.Header, pos, e); err != nil {
+					return errors.Trace(err)
 				}
 			}
-			if savePos && e.GSet != nil {
-				c.master.UpdateGTIDSet(e.GSet)
-			}
-		default:
-			continue
 		}
+		if savePos && e.GSet != nil {
+			c.master.UpdateGTIDSet(e.GSet)
+		}
+	default:
+		return nil
+	}
 
-		if savePos {
-			c.master.Update(pos)
-			c.master.UpdateTimestamp(ev.Header.Timestamp)
+	if savePos {
+		c.master.Update(pos)
+		c.master.UpdateTimestamp(ev.Header.Timestamp)
 
-			c.proofOfSuccess = true
+		c.proofOfSuccess = true
 
-			if err := c.eventHandler.OnPosSynced(ev.Header, pos, c.master.GTIDSet(), force); err != nil {
-				return errors.Trace(err)
-			}
+		if err := c.eventHandler.OnPosSynced(ev.Header, pos, c.master.GTIDSet(), force); err != nil {
+			return errors.Trace(err)
 		}
 	}
+
+	return nil
 }
 
 type node struct {
@@ -188,12 +195,12 @@ type node struct {
 func parseStmt(stmt ast.StmtNode) (ns []*node) {
 	switch t := stmt.(type) {
 	case *ast.RenameTableStmt:
-		for _, tableInfo := range t.TableToTables {
-			n := &node{
+		ns = make([]*node, len(t.TableToTables))
+		for i, tableInfo := range t.TableToTables {
+			ns[i] = &node{
 				db:    tableInfo.OldTable.Schema.String(),
 				table: tableInfo.OldTable.Name.String(),
 			}
-			ns = append(ns, n)
 		}
 	case *ast.AlterTableStmt:
 		n := &node{
@@ -202,12 +209,12 @@ func parseStmt(stmt ast.StmtNode) (ns []*node) {
 		}
 		ns = []*node{n}
 	case *ast.DropTableStmt:
-		for _, table := range t.Tables {
-			n := &node{
+		ns = make([]*node, len(t.Tables))
+		for i, table := range t.Tables {
+			ns[i] = &node{
 				db:    table.Schema.String(),
 				table: table.Name.String(),
 			}
-			ns = append(ns, n)
 		}
 	case *ast.CreateTableStmt:
 		n := &node{
@@ -221,25 +228,38 @@ func parseStmt(stmt ast.StmtNode) (ns []*node) {
 			table: t.Table.Name.String(),
 		}
 		ns = []*node{n}
+	case *ast.CreateIndexStmt:
+		n := &node{
+			db:    t.Table.Schema.String(),
+			table: t.Table.Name.String(),
+		}
+		ns = []*node{n}
+	case *ast.DropIndexStmt:
+		n := &node{
+			db:    t.Table.Schema.String(),
+			table: t.Table.Name.String(),
+		}
+		ns = []*node{n}
 	}
 	return ns
 }
 
 func (c *Canal) updateTable(header *replication.EventHeader, db, table string) (err error) {
 	c.ClearTableCache([]byte(db), []byte(table))
-	c.cfg.Logger.Infof("table structure changed, clear table cache: %s.%s\n", db, table)
+	c.cfg.Logger.Info("table structure changed, clear table cache", slog.String("database", db), slog.String("table", table))
 	if err = c.eventHandler.OnTableChanged(header, db, table); err != nil && errors.Cause(err) != schema.ErrTableNotExist {
 		return errors.Trace(err)
 	}
-	return
+	return err
 }
+
 func (c *Canal) updateReplicationDelay(ev *replication.BinlogEvent) {
 	var newDelay uint32
-	now := uint32(time.Now().Unix())
+	now := uint32(utils.Now().Unix())
 	if now >= ev.Header.Timestamp {
 		newDelay = now - ev.Header.Timestamp
 	}
-	atomic.StoreUint32(c.delay, newDelay)
+	c.delay.Store(newDelay)
 }
 
 func (c *Canal) handleRowsEvent(e *replication.BinlogEvent) error {
@@ -248,6 +268,15 @@ func (c *Canal) handleRowsEvent(e *replication.BinlogEvent) error {
 	// Caveat: table may be altered at runtime.
 	t, err := c.GetTableForEvent(ev.Table)
 	if err != nil {
+		cause := errors.Cause(err)
+		// ignore errors below
+		if cause == ErrExcludedTable || cause == schema.ErrMissingTableMeta {
+			return nil
+		}
+		// Allow handler to decide what to do when table is missing.
+		if cause == schema.ErrTableNotExist {
+			return c.eventHandler.OnTableNotFound(e.Header, ev)
+		}
 		return err
 	}
 	var action string
@@ -277,23 +306,52 @@ func (c *Canal) WaitUntilPos(pos mysql.Position, timeout time.Duration) error {
 		case <-timer.C:
 			return errors.Errorf("wait position %v too long > %s", pos, timeout)
 		default:
-			err := c.FlushBinlog()
-			if err != nil {
-				return errors.Trace(err)
+			if !c.cfg.DisableFlushBinlogWhileWaiting {
+				err := c.FlushBinlog()
+				if err != nil {
+					return errors.Trace(err)
+				}
 			}
 			curPos := c.master.Position()
 			if curPos.Compare(pos) >= 0 {
 				return nil
 			} else {
-				c.cfg.Logger.Debugf("master pos is %v, wait catching %v", curPos, pos)
+				c.cfg.Logger.Debug("master pos is behind, wait to catch up", slog.String("master file", curPos.Name), slog.Uint64("master position", uint64(curPos.Pos)),
+					slog.String("target file", pos.Name), slog.Uint64("target position", uint64(curPos.Pos)))
 				time.Sleep(100 * time.Millisecond)
 			}
 		}
 	}
 }
 
+// getShowBinaryLogQuery returns the correct SQL statement to query binlog status
+// for the given database flavor and server version.
+//
+// Sources:
+//
+//	MySQL:   https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-4-0.html
+//	MariaDB: https://mariadb.com/kb/en/show-binlog-status
+func getShowBinaryLogQuery(flavor, serverVersion string) string {
+	switch flavor {
+	case mysql.MariaDBFlavor:
+		eq, err := mysql.CompareServerVersions(serverVersion, "10.5.2")
+		if (err == nil) && (eq >= 0) {
+			return "SHOW BINLOG STATUS"
+		}
+	case mysql.MySQLFlavor:
+		eq, err := mysql.CompareServerVersions(serverVersion, "8.4.0")
+		if (err == nil) && (eq >= 0) {
+			return "SHOW BINARY LOG STATUS"
+		}
+	}
+
+	return "SHOW MASTER STATUS"
+}
+
 func (c *Canal) GetMasterPos() (mysql.Position, error) {
-	rr, err := c.Execute("SHOW MASTER STATUS")
+	query := getShowBinaryLogQuery(c.cfg.Flavor, c.conn.GetServerVersion())
+
+	rr, err := c.Execute(query)
 	if err != nil {
 		return mysql.Position{}, errors.Trace(err)
 	}

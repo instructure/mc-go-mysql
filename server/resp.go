@@ -2,27 +2,28 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
-	. "github.com/instructure/mc-go-mysql/mysql"
+	"github.com/instructure/mc-go-mysql/mysql"
 	"github.com/instructure/mc-go-mysql/replication"
 )
 
-func (c *Conn) writeOK(r *Result) error {
+func (c *Conn) writeOK(r *mysql.Result) error {
 	if r == nil {
-		r = &Result{}
+		r = mysql.NewResultReserveResultset(0)
 	}
 
 	r.Status |= c.status
 
 	data := make([]byte, 4, 32)
 
-	data = append(data, OK_HEADER)
+	data = append(data, mysql.OK_HEADER)
 
-	data = append(data, PutLengthEncodedInt(r.AffectedRows)...)
-	data = append(data, PutLengthEncodedInt(r.InsertId)...)
+	data = append(data, mysql.PutLengthEncodedInt(r.AffectedRows)...)
+	data = append(data, mysql.PutLengthEncodedInt(r.InsertId)...)
 
-	if c.capability&CLIENT_PROTOCOL_41 > 0 {
+	if c.capability&mysql.CLIENT_PROTOCOL_41 > 0 {
 		data = append(data, byte(r.Status), byte(r.Status>>8))
 		data = append(data, byte(r.Warnings), byte(r.Warnings>>8))
 	}
@@ -31,18 +32,18 @@ func (c *Conn) writeOK(r *Result) error {
 }
 
 func (c *Conn) writeError(e error) error {
-	var m *MyError
+	var m *mysql.MyError
 	var ok bool
-	if m, ok = e.(*MyError); !ok {
-		m = NewError(ER_UNKNOWN_ERROR, e.Error())
+	if m, ok = e.(*mysql.MyError); !ok {
+		m = mysql.NewError(mysql.ER_UNKNOWN_ERROR, e.Error())
 	}
 
 	data := make([]byte, 4, 16+len(m.Message))
 
-	data = append(data, ERR_HEADER)
+	data = append(data, mysql.ERR_HEADER)
 	data = append(data, byte(m.Code), byte(m.Code>>8))
 
-	if c.capability&CLIENT_PROTOCOL_41 > 0 {
+	if c.capability&mysql.CLIENT_PROTOCOL_41 > 0 {
 		data = append(data, '#')
 		data = append(data, m.State...)
 	}
@@ -55,8 +56,8 @@ func (c *Conn) writeError(e error) error {
 func (c *Conn) writeEOF() error {
 	data := make([]byte, 4, 9)
 
-	data = append(data, EOF_HEADER)
-	if c.capability&CLIENT_PROTOCOL_41 > 0 {
+	data = append(data, mysql.EOF_HEADER)
+	if c.capability&mysql.CLIENT_PROTOCOL_41 > 0 {
 		data = append(data, byte(c.warnings), byte(c.warnings>>8))
 		data = append(data, byte(c.status), byte(c.status>>8))
 	}
@@ -66,12 +67,13 @@ func (c *Conn) writeEOF() error {
 
 // see: https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_connection_phase_packets_protocol_auth_switch_request.html
 func (c *Conn) writeAuthSwitchRequest(newAuthPluginName string) error {
+	c.authPluginName = newAuthPluginName
 	data := make([]byte, 4)
-	data = append(data, EOF_HEADER)
+	data = append(data, mysql.EOF_HEADER)
 	data = append(data, []byte(newAuthPluginName)...)
 	data = append(data, 0x00)
 	// new auth data
-	c.salt = RandomBuf(20)
+	c.salt = mysql.RandomBuf(20)
 	data = append(data, c.salt...)
 	// the online doc states it's a string.EOF, however, the actual MySQL server add a \NUL to the end, without it, the
 	// official MySQL client will fail.
@@ -93,27 +95,30 @@ func (c *Conn) readAuthSwitchRequestResponse() ([]byte, error) {
 }
 
 func (c *Conn) writeAuthMoreDataPubkey() error {
+	if len(c.serverConf.rsaPublicKeyBytes) == 0 {
+		return errors.New("RSA key not configured; non-TLS connections are not supported for this authentication method")
+	}
 	data := make([]byte, 4)
-	data = append(data, MORE_DATE_HEADER)
-	data = append(data, c.serverConf.pubKey...)
+	data = append(data, mysql.MORE_DATE_HEADER)
+	data = append(data, c.serverConf.rsaPublicKeyBytes...)
 	return c.WritePacket(data)
 }
 
 func (c *Conn) writeAuthMoreDataFullAuth() error {
 	data := make([]byte, 4)
-	data = append(data, MORE_DATE_HEADER)
-	data = append(data, CACHE_SHA2_FULL_AUTH)
+	data = append(data, mysql.MORE_DATE_HEADER)
+	data = append(data, mysql.CACHE_SHA2_FULL_AUTH)
 	return c.WritePacket(data)
 }
 
 func (c *Conn) writeAuthMoreDataFastAuth() error {
 	data := make([]byte, 4)
-	data = append(data, MORE_DATE_HEADER)
-	data = append(data, CACHE_SHA2_FAST_AUTH)
+	data = append(data, mysql.MORE_DATE_HEADER)
+	data = append(data, mysql.CACHE_SHA2_FAST_AUTH)
 	return c.WritePacket(data)
 }
 
-func (c *Conn) writeResultset(r *Resultset) error {
+func (c *Conn) writeResultset(r *mysql.Resultset) error {
 	// for a streaming resultset, that handled rowdata separately in a callback
 	// of type SelectPerRowCallback, we can suffice by ending the stream with
 	// an EOF
@@ -121,14 +126,14 @@ func (c *Conn) writeResultset(r *Resultset) error {
 	// been taken care of already in the user-defined callback
 	if r.StreamingDone {
 		switch r.Streaming {
-		case StreamingMultiple:
+		case mysql.StreamingMultiple:
 			return nil
-		case StreamingSelect:
+		case mysql.StreamingSelect:
 			return c.writeEOF()
 		}
 	}
 
-	columnLen := PutLengthEncodedInt(uint64(len(r.Fields)))
+	columnLen := mysql.PutLengthEncodedInt(uint64(len(r.Fields)))
 
 	data := make([]byte, 4, 1024)
 
@@ -143,7 +148,7 @@ func (c *Conn) writeResultset(r *Resultset) error {
 
 	// streaming select resultsets handle rowdata in a separate callback of type
 	// SelectPerRowCallback so we're done here
-	if r.Streaming == StreamingSelect {
+	if r.Streaming == mysql.StreamingSelect {
 		return nil
 	}
 
@@ -162,7 +167,108 @@ func (c *Conn) writeResultset(r *Resultset) error {
 	return nil
 }
 
-func (c *Conn) writeFieldList(fs []*Field, data []byte) error {
+func (c *Conn) writeStreamResultset(sr *mysql.StreamResult) error {
+	// Ensure the stream is closed when we're done, whether successful or not.
+	// This prevents producer goroutines from blocking indefinitely if an error
+	// occurs during row processing.
+	defer sr.Close()
+
+	columnLen := mysql.PutLengthEncodedInt(uint64(len(sr.Fields)))
+	data := make([]byte, 4, 1024)
+	data = append(data, columnLen...)
+	if err := c.WritePacket(data); err != nil {
+		return err
+	}
+
+	if err := c.writeFieldList(sr.Fields, data); err != nil {
+		return err
+	}
+
+	if sr.Binary {
+		return c.writeStreamBinaryRows(sr)
+	}
+	return c.writeStreamTextRows(sr)
+}
+
+// writeStreamTextRows writes rows using text protocol.
+func (c *Conn) writeStreamTextRows(sr *mysql.StreamResult) error {
+	data := make([]byte, 4, 1024)
+	for row := range sr.RowsChan() {
+		data = data[0:4]
+		for _, v := range row {
+			if v == nil {
+				data = append(data, 0xfb) // NULL
+			} else {
+				tv, err := mysql.FormatTextValue(v)
+				if err != nil {
+					return err
+				}
+				data = append(data, mysql.PutLengthEncodedString(tv)...)
+			}
+		}
+		if err := c.WritePacket(data); err != nil {
+			return err
+		}
+	}
+
+	if err := sr.Err(); err != nil {
+		return err
+	}
+
+	return c.writeEOF()
+}
+
+// writeStreamBinaryRows writes rows using binary protocol.
+func (c *Conn) writeStreamBinaryRows(sr *mysql.StreamResult) error {
+	data := make([]byte, 4, 1024)
+	columnCount := len(sr.Fields)
+	bitmapLen := (columnCount + 7 + 2) >> 3
+
+	for row := range sr.RowsChan() {
+		data = data[0:4]
+		nullBitmap := make([]byte, bitmapLen)
+
+		// Binary row header: 0x00
+		data = append(data, 0x00)
+		// Placeholder for null bitmap
+		data = append(data, nullBitmap...)
+
+		for j, v := range row {
+			if v == nil {
+				// Set null bit: bit position = (column index + 2)
+				nullBitmap[(j+2)/8] |= 1 << (uint(j+2) % 8)
+				continue
+			}
+
+			b, err := mysql.FormatBinaryValue(v)
+			if err != nil {
+				return err
+			}
+
+			// For VAR_STRING type, use length-encoded string
+			if sr.Fields[j].Type == mysql.MYSQL_TYPE_VAR_STRING {
+				data = append(data, mysql.PutLengthEncodedString(b)...)
+			} else {
+				data = append(data, b...)
+			}
+		}
+
+		// Copy null bitmap to the correct position
+		copy(data[5:], nullBitmap)
+
+		if err := c.WritePacket(data); err != nil {
+			return err
+		}
+	}
+
+	if err := sr.Err(); err != nil {
+		return err
+	}
+
+	return c.writeEOF()
+}
+
+func (c *Conn) writeFieldList(fs []*mysql.Field, data []byte) error {
 	if data == nil {
 		data = make([]byte, 4, 1024)
 	}
@@ -181,18 +287,18 @@ func (c *Conn) writeFieldList(fs []*Field, data []byte) error {
 	return nil
 }
 
-func (c *Conn) writeFieldValues(fv []FieldValue) error {
+func (c *Conn) writeFieldValues(fv []mysql.FieldValue) error {
 	data := make([]byte, 4, 1024)
 	for _, v := range fv {
 		if v.Value() == nil {
 			// NULL value is encoded as 0xfb here
 			data = append(data, []byte{0xfb}...)
 		} else {
-			tv, err := FormatTextValue(v.Value())
+			tv, err := mysql.FormatTextValue(v.Value())
 			if err != nil {
 				return err
 			}
-			data = append(data, PutLengthEncodedString(tv)...)
+			data = append(data, mysql.PutLengthEncodedString(tv)...)
 		}
 	}
 
@@ -207,7 +313,7 @@ func (c *Conn) writeBinlogEvents(s *replication.BinlogStreamer) error {
 			return err
 		}
 		data := make([]byte, 4, 4+len(ev.RawData))
-		data = append(data, OK_HEADER)
+		data = append(data, mysql.OK_HEADER)
 
 		data = append(data, ev.RawData...)
 		if err := c.WritePacket(data); err != nil {
@@ -216,10 +322,12 @@ func (c *Conn) writeBinlogEvents(s *replication.BinlogStreamer) error {
 	}
 }
 
-type noResponse struct{}
-type eofResponse struct{}
+type (
+	noResponse  struct{}
+	eofResponse struct{}
+)
 
-func (c *Conn) WriteValue(value interface{}) error {
+func (c *Conn) WriteValue(value any) error {
 	switch v := value.(type) {
 	case noResponse:
 		return nil
@@ -229,15 +337,16 @@ func (c *Conn) WriteValue(value interface{}) error {
 		return c.writeError(v)
 	case nil:
 		return c.writeOK(nil)
-	case *Result:
-		if v != nil && v.Resultset != nil {
+	case *mysql.Result:
+		if v != nil && v.IsStreaming() {
+			return c.writeStreamResultset(v.StreamResult)
+		} else if v != nil && v.HasResultset() {
 			return c.writeResultset(v.Resultset)
-		} else {
-			return c.writeOK(v)
 		}
-	case []*Field:
+		return c.writeOK(v)
+	case []*mysql.Field:
 		return c.writeFieldList(v, nil)
-	case []FieldValue:
+	case []mysql.FieldValue:
 		return c.writeFieldValues(v)
 	case *replication.BinlogStreamer:
 		return c.writeBinlogEvents(v)
