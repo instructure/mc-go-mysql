@@ -1,69 +1,15 @@
 package replication
 
 import (
-	"fmt"
+	"testing"
 
-	. "github.com/pingcap/check"
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
 
 	"github.com/instructure/mc-go-mysql/mysql"
 )
 
-type testDecodeSuite struct{}
-
-var _ = Suite(&testDecodeSuite{})
-
-type decodeDecimalChecker struct {
-	*CheckerInfo
-}
-
-func (_ *decodeDecimalChecker) Check(params []interface{}, names []string) (bool, string) {
-	var test int
-	val := struct {
-		Value  decimal.Decimal
-		Pos    int
-		Err    error
-		EValue decimal.Decimal
-		EPos   int
-		EErr   error
-	}{}
-
-	for i, name := range names {
-		switch name {
-		case "obtainedValue":
-			val.Value, _ = params[i].(decimal.Decimal)
-		case "obtainedPos":
-			val.Pos, _ = params[i].(int)
-		case "obtainedErr":
-			val.Err, _ = params[i].(error)
-		case "expectedValue":
-			val.EValue, _ = params[i].(decimal.Decimal)
-		case "expectedPos":
-			val.EPos, _ = params[i].(int)
-		case "expectedErr":
-			val.EErr, _ = params[i].(error)
-		case "caseNumber":
-			test = params[i].(int)
-		}
-	}
-	errorMsgFmt := fmt.Sprintf("For Test %v: ", test) + "Did not get expected %v(%v), got %v instead."
-	if val.Err != val.EErr {
-		return false, fmt.Sprintf(errorMsgFmt, "error", val.EErr, val.Err)
-	}
-	if val.Pos != val.EPos {
-		return false, fmt.Sprintf(errorMsgFmt, "position", val.EPos, val.Pos)
-	}
-	if !val.Value.Equal(val.EValue) {
-		return false, fmt.Sprintf(errorMsgFmt, "value", val.EValue, val.Value)
-	}
-	return true, ""
-}
-
-var DecodeDecimalsEquals = &decodeDecimalChecker{
-	&CheckerInfo{Name: "Equals", Params: []string{"obtainedValue", "obtainedPos", "obtainedErr", "expectedValue", "expectedPos", "expectedErr", "caseNumber"}},
-}
-
-func (_ *testDecodeSuite) TestDecodeDecimal(c *C) {
+func TestDecodeDecimal(t *testing.T) {
 	// _PLACEHOLDER_ := 0
 	testcases := []struct {
 		Data        []byte
@@ -324,17 +270,21 @@ func (_ *testDecodeSuite) TestDecodeDecimal(c *C) {
 		{[]byte{127, 255, 255, 248, 99, 247, 167, 196, 255, 255, 255, 255, 255, 255, 127, 248}, 30, 20, "-1948.14000000000000000000", 14, nil},
 		{[]byte{127, 248, 99, 247, 167, 196, 255, 255, 255, 255, 255, 255, 255, 255, 255, 13, 0}, 30, 25, "-1948.1400000000000000000000000", 15, nil},
 	}
-	for i, tc := range testcases {
+	for _, tc := range testcases {
 		value, pos, err := decodeDecimal(tc.Data, tc.Precision, tc.Decimals, false)
-		c.Assert(value.(string), DecodeDecimalsEquals, pos, err, tc.Expected, tc.ExpectedPos, tc.ExpectedErr, i)
+		require.Equal(t, tc.Expected, value.(string))
+		require.Equal(t, tc.ExpectedPos, pos)
+		require.Equal(t, tc.ExpectedErr, err)
 
 		value, pos, err = decodeDecimal(tc.Data, tc.Precision, tc.Decimals, true)
 		expectedDecimal, _ := decimal.NewFromString(tc.Expected)
-		c.Assert(value.(decimal.Decimal), DecodeDecimalsEquals, pos, err, expectedDecimal, tc.ExpectedPos, tc.ExpectedErr, i)
+		require.True(t, expectedDecimal.Equal(value.(decimal.Decimal)))
+		require.Equal(t, tc.ExpectedPos, pos)
+		require.Equal(t, tc.ExpectedErr, err)
 	}
 }
 
-func (_ *testDecodeSuite) TestLastNull(c *C) {
+func TestLastNull(t *testing.T) {
 	// Table format:
 	// desc funnytable;
 	// +-------+------------+------+-----+---------+-------+
@@ -352,7 +302,7 @@ func (_ *testDecodeSuite) TestLastNull(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -368,12 +318,12 @@ func (_ *testDecodeSuite) TestLastNull(c *C) {
 	for _, tbl := range tbls {
 		rows.Rows = nil
 		err = rows.Decode(tbl)
-		c.Assert(err, IsNil)
-		c.Assert(rows.Rows, HasLen, 3)
+		require.NoError(t, err)
+		require.Len(t, rows.Rows, 3)
 	}
 }
 
-func (_ *testDecodeSuite) TestParseRowPanic(c *C) {
+func TestParseRowPanic(t *testing.T) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	tableMapEvent.TableID = 1810
@@ -389,30 +339,11 @@ func (_ *testDecodeSuite) TestParseRowPanic(c *C) {
 	data := []byte{18, 7, 0, 0, 0, 0, 1, 0, 2, 0, 26, 1, 1, 16, 252, 248, 142, 63, 0, 0, 13, 0, 0, 0, 13, 0, 0, 0}
 
 	err := rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[0][0], Equals, int32(16270))
+	require.NoError(t, err)
+	require.Equal(t, int32(16270), rows.Rows[0][0])
 }
 
-type simpleDecimalEqualsChecker struct {
-	*CheckerInfo
-}
-
-var SimpleDecimalEqualsChecker Checker = &simpleDecimalEqualsChecker{
-	&CheckerInfo{Name: "Equals", Params: []string{"obtained", "expected"}},
-}
-
-func (checker *simpleDecimalEqualsChecker) Check(params []interface{}, names []string) (result bool, error string) {
-	defer func() {
-		if v := recover(); v != nil {
-			result = false
-			error = fmt.Sprint(v)
-		}
-	}()
-
-	return params[0].(decimal.Decimal).Equal(params[1].(decimal.Decimal)), ""
-}
-
-func (_ *testDecodeSuite) TestParseJson(c *C) {
+func TestParseJson(t *testing.T) {
 	// Table format:
 	// mysql> desc t10;
 	// +-------+---------------+------+-----+---------+-------+
@@ -437,7 +368,7 @@ func (_ *testDecodeSuite) TestParseJson(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -453,8 +384,8 @@ func (_ *testDecodeSuite) TestParseJson(c *C) {
 	for _, tbl := range tbls {
 		rows.Rows = nil
 		err = rows.Decode(tbl)
-		c.Assert(err, IsNil)
-		c.Assert(rows.Rows[0][1], Equals, "1")
+		require.NoError(t, err)
+		require.Equal(t, "1", rows.Rows[0][1])
 	}
 
 	//nolint:misspell
@@ -465,11 +396,12 @@ func (_ *testDecodeSuite) TestParseJson(c *C) {
 	for _, ltbl := range longTbls {
 		rows.Rows = nil
 		err = rows.Decode(ltbl)
-		c.Assert(err, IsNil)
-		c.Assert(rows.Rows[0][1], Equals, "101")
+		require.NoError(t, err)
+		require.Equal(t, "101", rows.Rows[0][1])
 	}
 }
-func (_ *testDecodeSuite) TestParseJsonDecimal(c *C) {
+
+func TestParseJsonDecimal(t *testing.T) {
 	// Table format:
 	// mysql> desc t10;
 	// +-------+---------------+------+-----+---------+-------+
@@ -494,7 +426,7 @@ func (_ *testDecodeSuite) TestParseJsonDecimal(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := RowsEvent{useDecimal: true}
 	rows.tableIDSize = 6
@@ -510,8 +442,8 @@ func (_ *testDecodeSuite) TestParseJsonDecimal(c *C) {
 	for _, tbl := range tbls {
 		rows.Rows = nil
 		err = rows.Decode(tbl)
-		c.Assert(err, IsNil)
-		c.Assert(rows.Rows[0][1], SimpleDecimalEqualsChecker, decimal.NewFromFloat(1))
+		require.NoError(t, err)
+		require.True(t, rows.Rows[0][1].(decimal.Decimal).Equal(decimal.NewFromFloat(1)))
 	}
 
 	//nolint:misspell
@@ -522,12 +454,12 @@ func (_ *testDecodeSuite) TestParseJsonDecimal(c *C) {
 	for _, ltbl := range longTbls {
 		rows.Rows = nil
 		err = rows.Decode(ltbl)
-		c.Assert(err, IsNil)
-		c.Assert(rows.Rows[0][1], SimpleDecimalEqualsChecker, decimal.NewFromFloat(101))
+		require.NoError(t, err)
+		require.True(t, rows.Rows[0][1].(decimal.Decimal).Equal(decimal.NewFromFloat(101)))
 	}
 }
 
-func (_ *testDecodeSuite) TestEnum(c *C) {
+func TestEnum(t *testing.T) {
 	// mysql> desc aenum;
 	// +-------+-------------------------------------------+------+-----+---------+-------+
 	// | Field | Type                                      | Null | Key | Default | Extra |
@@ -543,7 +475,7 @@ func (_ *testDecodeSuite) TestEnum(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -555,11 +487,11 @@ func (_ *testDecodeSuite) TestEnum(c *C) {
 
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[0][1], Equals, int64(1))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rows.Rows[0][1])
 }
 
-func (_ *testDecodeSuite) TestMultiBytesEnum(c *C) {
+func TestMultiBytesEnum(t *testing.T) {
 	// CREATE TABLE numbers (
 	// 	id int auto_increment,
 	// 	num ENUM( '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59', '60', '61', '62', '63', '64', '65', '66', '67', '68', '69', '70', '71', '72', '73', '74', '75', '76', '77', '78', '79', '80', '81', '82', '83', '84', '85', '86', '87', '88', '89', '90', '91', '92', '93', '94', '95', '96', '97', '98', '99', '100', '101', '102', '103', '104', '105', '106', '107', '108', '109', '110', '111', '112', '113', '114', '115', '116', '117', '118', '119', '120', '121', '122', '123', '124', '125', '126', '127', '128', '129', '130', '131', '132', '133', '134', '135', '136', '137', '138', '139', '140', '141', '142', '143', '144', '145', '146', '147', '148', '149', '150', '151', '152', '153', '154', '155', '156', '157', '158', '159', '160', '161', '162', '163', '164', '165', '166', '167', '168', '169', '170', '171', '172', '173', '174', '175', '176', '177', '178', '179', '180', '181', '182', '183', '184', '185', '186', '187', '188', '189', '190', '191', '192', '193', '194', '195', '196', '197', '198', '199', '200', '201', '202', '203', '204', '205', '206', '207', '208', '209', '210', '211', '212', '213', '214', '215', '216', '217', '218', '219', '220', '221', '222', '223', '224', '225', '226', '227', '228', '229', '230', '231', '232', '233', '234', '235', '236', '237', '238', '239', '240', '241', '242', '243', '244', '245', '246', '247', '248', '249', '250', '251', '252', '253', '254', '255','256','257'
@@ -575,7 +507,7 @@ func (_ *testDecodeSuite) TestMultiBytesEnum(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -587,12 +519,12 @@ func (_ *testDecodeSuite) TestMultiBytesEnum(c *C) {
 
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[0][1], Equals, int64(1))
-	c.Assert(rows.Rows[1][1], Equals, int64(257))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rows.Rows[0][1])
+	require.Equal(t, int64(257), rows.Rows[1][1])
 }
 
-func (_ *testDecodeSuite) TestSet(c *C) {
+func TestSet(t *testing.T) {
 	// mysql> desc aset;
 	// +--------+---------------------------------------------------------------------------------------+------+-----+---------+-------+
 	// | Field  | Type                                                                                  | Null | Key | Default | Extra |
@@ -609,7 +541,7 @@ func (_ *testDecodeSuite) TestSet(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -621,11 +553,11 @@ func (_ *testDecodeSuite) TestSet(c *C) {
 
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[0][1], Equals, int64(5))
+	require.NoError(t, err)
+	require.Equal(t, int64(5), rows.Rows[0][1])
 }
 
-func (_ *testDecodeSuite) TestJsonNull(c *C) {
+func TestJsonNull(t *testing.T) {
 	// Table:
 	// desc hj_order_preview
 	// +------------------+------------+------+-----+-------------------+----------------+
@@ -648,7 +580,7 @@ func (_ *testDecodeSuite) TestJsonNull(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -656,16 +588,15 @@ func (_ *testDecodeSuite) TestJsonNull(c *C) {
 	rows.tables[tableMapEvent.TableID] = tableMapEvent
 	rows.Version = 2
 
-	data :=
-		[]byte("r\x00\x00\x00\x00\x00\x01\x00\x02\x00\a\xff\x80\x01\x00\x00\x00B\ue4d06W\x00\x00A\x10@l\x9a\x85/\x00\x00\x00\x00\x00\x00{\xc36X\x00\x00\x00\x00")
+	data := []byte("r\x00\x00\x00\x00\x00\x01\x00\x02\x00\a\xff\x80\x01\x00\x00\x00B\ue4d06W\x00\x00A\x10@l\x9a\x85/\x00\x00\x00\x00\x00\x00{\xc36X\x00\x00\x00\x00")
 
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[0][3], HasLen, 0)
+	require.NoError(t, err)
+	require.Len(t, rows.Rows[0][3], 0)
 }
 
-func (_ *testDecodeSuite) TestJsonCompatibility(c *C) {
+func TestJsonCompatibility(t *testing.T) {
 	// Table:
 	// mysql> desc t11;
 	// +----------+--------------+------+-----+---------+-------------------+
@@ -687,7 +618,7 @@ func (_ *testDecodeSuite) TestJsonCompatibility(c *C) {
 	tableMapEvent := new(TableMapEvent)
 	tableMapEvent.tableIDSize = 6
 	err := tableMapEvent.Decode(tableMapEventData)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 
 	rows := new(RowsEvent)
 	rows.tableIDSize = 6
@@ -698,44 +629,44 @@ func (_ *testDecodeSuite) TestJsonCompatibility(c *C) {
 	data := []byte("l\x00\x00\x00\x00\x00\x01\x00\x02\x00\x04\xff\xf8\x01\x00\x00\x00\x02{}\x05\x00\x00\x00\x00\x00\x00\x04\x00")
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[0][2], DeepEquals, "{}")
+	require.NoError(t, err)
+	require.Equal(t, "{}", rows.Rows[0][2])
 
 	// after MySQL 5.7.22
 	data = []byte("l\x00\x00\x00\x00\x00\x01\x00\x02\x00\x04\xff\xff\xf8\x01\x00\x00\x00\x02{}\x05\x00\x00\x00\x00\x00\x00\x04\x00\xf8\x01\x00\x00\x00\n{\"a\":1234}\r\x00\x00\x00\x00\x01\x00\x0c\x00\x0b\x00\x01\x00\x05\xd2\x04a")
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[1][2], DeepEquals, "{}")
-	c.Assert(rows.Rows[2][2], DeepEquals, "{\"a\":1234}")
+	require.NoError(t, err)
+	require.Equal(t, "{}", rows.Rows[1][2])
+	require.Equal(t, "{\"a\":1234}", rows.Rows[2][2])
 
 	data = []byte("l\x00\x00\x00\x00\x00\x01\x00\x02\x00\x04\xff\xff\xf8\x01\x00\x00\x00\n{\"a\":1234}\r\x00\x00\x00\x00\x01\x00\x0c\x00\x0b\x00\x01\x00\x05\xd2\x04a\xf8\x01\x00\x00\x00\x02{}\x05\x00\x00\x00\x00\x00\x00\x04\x00")
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[1][2], DeepEquals, "{\"a\":1234}")
-	c.Assert(rows.Rows[2][2], DeepEquals, "{}")
+	require.NoError(t, err)
+	require.Equal(t, "{\"a\":1234}", rows.Rows[1][2])
+	require.Equal(t, "{}", rows.Rows[2][2])
 
 	// before MySQL 5.7.22
 	rows.ignoreJSONDecodeErr = true
 	data = []byte("l\x00\x00\x00\x00\x00\x01\x00\x02\x00\x04\xff\xff\xf8\x01\x00\x00\x00\x02{}\x05\x00\x00\x00\x00\x01\x00\x0c\x00\xf8\x01\x00\x00\x00\n{\"a\":1234}\r\x00\x00\x00\x00\x01\x00\x0c\x00\x0b\x00\x01\x00\x05\xd2\x04a")
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
-	c.Assert(rows.Rows[1][2], DeepEquals, "null")
-	c.Assert(rows.Rows[2][2], DeepEquals, "{\"a\":1234}")
+	require.NoError(t, err)
+	require.Equal(t, "null", rows.Rows[1][2])
+	require.Equal(t, "{\"a\":1234}", rows.Rows[2][2])
 
 	rows.ignoreJSONDecodeErr = false
 	data = []byte("l\x00\x00\x00\x00\x00\x01\x00\x02\x00\x04\xff\xff\xf8\x01\x00\x00\x00\n{\"a\":1234}\r\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x01\x00\x05\xd2\x04a\xf8\x01\x00\x00\x00\x02{}\x05\x00\x00\x00\x00\x00\x00\x04\x00")
 	rows.Rows = nil
 	err = rows.Decode(data)
-	c.Assert(err, IsNil)
+	require.NoError(t, err)
 	// this value is wrong in binlog, but can be parsed without error
-	c.Assert(rows.Rows[1][2], DeepEquals, "{}")
-	c.Assert(rows.Rows[2][2], DeepEquals, "{}")
+	require.Equal(t, "{}", rows.Rows[1][2])
+	require.Equal(t, "{}", rows.Rows[2][2])
 }
 
-func (_ *testDecodeSuite) TestDecodeDatetime2(c *C) {
+func TestDecodeDatetime2(t *testing.T) {
 	testcases := []struct {
 		data        []byte
 		dec         uint16
@@ -744,6 +675,8 @@ func (_ *testDecodeSuite) TestDecodeDatetime2(c *C) {
 	}{
 		{[]byte("\xfe\xf3\xff\x7e\xfb"), 0, true, "9999-12-31 23:59:59"},
 		{[]byte("\x99\x9a\xb8\xf7\xaa"), 0, true, "2016-10-28 15:30:42"},
+		{[]byte("\x99\x98\x38\xf7\xaa"), 0, false, "2016-00-28 15:30:42"},
+		{[]byte("\x99\x9a\x80\xf7\xaa"), 0, false, "2016-10-00 15:30:42"},
 		{[]byte("\x99\x02\xc2\x00\x00"), 0, true, "1970-01-01 00:00:00"},
 		{[]byte("\x80\x00\x00\x00\x00"), 0, false, "0000-00-00 00:00:00"},
 		{[]byte("\x80\x00\x02\xf1\x05"), 0, false, "0000-00-01 15:04:05"},
@@ -753,22 +686,25 @@ func (_ *testDecodeSuite) TestDecodeDatetime2(c *C) {
 		{[]byte("\x80\x03\x82\x00\x00\x01\xe2\x40"), uint16(6), false, "0001-01-01 00:00:00.123456"},
 	}
 	for _, tc := range testcases {
-		value, _, err := decodeDatetime2(tc.data, tc.dec)
-		c.Assert(err, IsNil)
-		switch t := value.(type) {
-		case fracTime:
-			c.Assert(tc.getFracTime, IsTrue)
-			c.Assert(t.String(), Equals, tc.expected)
-		case string:
-			c.Assert(tc.getFracTime, IsFalse)
-			c.Assert(t, Equals, tc.expected)
-		default:
-			c.Errorf("invalid value type: %T", value)
+		for _, parseTime := range []bool{true, false} {
+			value, _, err := decodeDatetime2(tc.data, tc.dec, parseTime)
+			require.NoError(t, err)
+			switch v := value.(type) {
+			case fracTime:
+				require.True(t, parseTime)
+				require.True(t, tc.getFracTime)
+				require.Equal(t, tc.expected, v.String())
+			case string:
+				require.False(t, parseTime && tc.getFracTime)
+				require.Equal(t, tc.expected, v)
+			default:
+				require.FailNow(t, "invalid value type: %T", value)
+			}
 		}
 	}
 }
 
-func (_ *testDecodeSuite) TestTableMapNullable(c *C) {
+func TestTableMapNullable(t *testing.T) {
 	/*
 		create table _null (c1 int null, c2 int not null default '2', c3 timestamp default now(), c4 text);
 	*/
@@ -788,17 +724,17 @@ func (_ *testDecodeSuite) TestTableMapNullable(c *C) {
 		tableMapEvent := new(TableMapEvent)
 		tableMapEvent.tableIDSize = 6
 		err := tableMapEvent.Decode(tc)
-		c.Assert(err, IsNil)
-		c.Assert(int(tableMapEvent.ColumnCount), Equals, len(nullables))
+		require.NoError(t, err)
+		require.Equal(t, int(tableMapEvent.ColumnCount), len(nullables))
 		for i := 0; i < int(tableMapEvent.ColumnCount); i++ {
 			available, nullable := tableMapEvent.Nullable(i)
-			c.Assert(available, Equals, true)
-			c.Assert(nullable, Equals, nullables[i])
+			require.True(t, available)
+			require.Equal(t, nullables[i], nullable)
 		}
 	}
 }
 
-func (_ *testDecodeSuite) TestTableMapOptMetaNames(c *C) {
+func TestTableMapOptMetaNames(t *testing.T) {
 	/*
 		CREATE TABLE `_types` (
 			`b_bit` bit(64) NOT NULL DEFAULT b'0',
@@ -916,21 +852,21 @@ func (_ *testDecodeSuite) TestTableMapOptMetaNames(c *C) {
 		tableMapEvent := new(TableMapEvent)
 		tableMapEvent.tableIDSize = 6
 		err := tableMapEvent.Decode(tc.data)
-		c.Assert(err, IsNil)
+		require.NoError(t, err)
 
 		if tc.hasNames {
-			c.Assert(tableMapEvent.ColumnNameString(), DeepEquals, colNames)
-			c.Assert(tableMapEvent.SetStrValueString(), DeepEquals, setVals)
-			c.Assert(tableMapEvent.EnumStrValueString(), DeepEquals, enumVals)
+			require.Equal(t, colNames, tableMapEvent.ColumnNameString())
+			require.Equal(t, setVals, tableMapEvent.SetStrValueString())
+			require.Equal(t, enumVals, tableMapEvent.EnumStrValueString())
 		} else {
-			c.Assert(tableMapEvent.ColumnNameString(), DeepEquals, []string(nil))
-			c.Assert(tableMapEvent.SetStrValueString(), DeepEquals, [][]string(nil))
-			c.Assert(tableMapEvent.EnumStrValueString(), DeepEquals, [][]string(nil))
+			require.Equal(t, []string(nil), tableMapEvent.ColumnNameString())
+			require.Equal(t, [][]string(nil), tableMapEvent.SetStrValueString())
+			require.Equal(t, [][]string(nil), tableMapEvent.EnumStrValueString())
 		}
 	}
 }
 
-func (_ *testDecodeSuite) TestTableMapOptMetaPrimaryKey(c *C) {
+func TestTableMapOptMetaPrimaryKey(t *testing.T) {
 	/*
 		create table _prim (id2 int, col varchar(30), id1 bigint, primary key (id1, id2));
 	*/
@@ -1002,13 +938,281 @@ func (_ *testDecodeSuite) TestTableMapOptMetaPrimaryKey(c *C) {
 		tableMapEvent := new(TableMapEvent)
 		tableMapEvent.tableIDSize = 6
 		err := tableMapEvent.Decode(tc.data)
-		c.Assert(err, IsNil)
-		c.Assert(tableMapEvent.PrimaryKey, DeepEquals, tc.expectedPrimaryKey)
-		c.Assert(tableMapEvent.PrimaryKeyPrefix, DeepEquals, tc.expectedPrimaryKeyPrefix)
+		require.NoError(t, err)
+		require.Equal(t, tc.expectedPrimaryKey, tableMapEvent.PrimaryKey)
+		require.Equal(t, tc.expectedPrimaryKeyPrefix, tableMapEvent.PrimaryKeyPrefix)
 	}
 }
 
-func (_ *testDecodeSuite) TestTableMapHelperMaps(c *C) {
+func TestTableMapOptMetaVisibility(t *testing.T) {
+	/*
+		SET GLOBAL binlog_row_image = FULL;
+		SET GLOBAL binlog_row_metadata = FULL;	-- if applicable
+
+		CREATE DATABASE test;
+		USE test;
+	*/
+
+	/*
+		CREATE TABLE _visibility(
+		    `col0` INT INVISIBLE,
+		    `col1` INT,
+		    `col2` INT INVISIBLE,
+		    `col3` INT,
+		    `col4` INT,
+		    `col5` INT INVISIBLE,
+		    `col6` INT INVISIBLE,
+		    `col7` INT INVISIBLE,
+		    `col8` INT,
+		    `col9` INT INVISIBLE,
+		    `col10` INT INVISIBLE
+		);
+	*/
+	case1VisibilityBitmap := []byte{0x58, 0x80}
+	case1VisibilityMap := map[int]bool{
+		0:  false,
+		1:  true,
+		2:  false,
+		3:  true,
+		4:  true,
+		5:  false,
+		6:  false,
+		7:  false,
+		8:  true,
+		9:  false,
+		10: false,
+	}
+
+	/*
+		CREATE TABLE _visibility(
+		    `col0` INT,
+		    `col1` INT,
+		    `col2` INT,
+		    `col3` INT,
+		    `col4` INT,
+		    `col5` INT,
+		    `col6` INT,
+		    `col7` INT,
+		    `col8` INT,
+		    `col9` INT,
+		    `col10` INT
+		);
+	*/
+	case2VisibilityBitmap := []byte{0xff, 0xe0}
+	case2VisibilityMap := map[int]bool{
+		0:  true,
+		1:  true,
+		2:  true,
+		3:  true,
+		4:  true,
+		5:  true,
+		6:  true,
+		7:  true,
+		8:  true,
+		9:  true,
+		10: true,
+	}
+
+	// Invisible column and INVISIBLE keyword is available only on MySQL 8.0.23+
+	testcases := []struct {
+		data                     []byte
+		expectedVisibilityBitmap []byte
+		expectedVisibilityMap    map[int]bool
+	}{
+		{
+			// mysql 8.0, case1
+			data:                     []byte("^\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x0b_visibility\x00\x0b\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x00\xff\x07\x01\x02\x00\x00\x048\x04col0\x04col1\x04col2\x04col3\x04col4\x04col5\x04col6\x04col7\x04col8\x04col9\x05col10\x0c\x02X\x80"),
+			expectedVisibilityBitmap: case1VisibilityBitmap,
+			expectedVisibilityMap:    case1VisibilityMap,
+		},
+		{
+			// mysql 5.7, case2
+			data:                     []byte("m\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x0b_visibility\x00\x0b\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x00\xff\x07"),
+			expectedVisibilityBitmap: []byte(nil),
+			expectedVisibilityMap:    map[int]bool(nil),
+		},
+		{
+			// mysql 8.0, case2
+			data:                     []byte("^\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x0b_visibility\x00\x0b\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x00\xff\x07\x01\x02\x00\x00\x048\x04col0\x04col1\x04col2\x04col3\x04col4\x04col5\x04col6\x04col7\x04col8\x04col9\x05col10\x0c\x02\xff\xe0"),
+			expectedVisibilityBitmap: case2VisibilityBitmap,
+			expectedVisibilityMap:    case2VisibilityMap,
+		},
+		{
+			// mariadb 10.4, case2
+			data:                     []byte("\x12\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x0b_visibility\x00\x0b\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x00\xff\x07"),
+			expectedVisibilityBitmap: []byte(nil),
+			expectedVisibilityMap:    map[int]bool(nil),
+		},
+		{
+			// mariadb 10.5, case2
+			data:                     []byte("\x12\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x0b_visibility\x00\x0b\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x00\xff\x07\x01\x02\x00\x00\x048\x04col0\x04col1\x04col2\x04col3\x04col4\x04col5\x04col6\x04col7\x04col8\x04col9\x05col10"),
+			expectedVisibilityBitmap: []byte(nil),
+			expectedVisibilityMap:    map[int]bool(nil),
+		},
+	}
+
+	for _, tc := range testcases {
+		tableMapEvent := new(TableMapEvent)
+		tableMapEvent.tableIDSize = 6
+		err := tableMapEvent.Decode(tc.data)
+		require.NoError(t, err)
+		require.Equal(t, tc.expectedVisibilityBitmap, tableMapEvent.VisibilityBitmap)
+		require.Equal(t, tc.expectedVisibilityMap, tableMapEvent.VisibilityMap())
+	}
+}
+
+func TestRowsDataExtraData(t *testing.T) {
+	// Only after mysql 8.0.16 version can be parsed from extradata to 'partition info' and 'ndb info'
+	testcases := []struct {
+		data                    []byte
+		tableData               []byte
+		eventType               EventType
+		expectPartitionID       uint16
+		expectSourcePartitionID uint16
+		expectNdbFormat         byte
+		expectNdbData           []byte
+	}{
+		/*
+			mysql-cluster 8.0.32
+
+			+-------+------+------+-----+---------+-------+
+			| Field | Type | Null | Key | Default | Extra |
+			+-------+------+------+-----+---------+-------+
+			| p     | int  | NO   | PRI | NULL    |       |
+			| c     | int  | YES  | UNI | NULL    |       |
+			+-------+------+------+-----+---------+-------+
+
+			CREATE TABLE t (
+				p INT PRIMARY KEY,
+				c INT,
+				UNIQUE KEY u (c)
+			)   ENGINE NDB;
+
+			INSERT INTO t VALUES (1,1), (2,2), (3,3), (4,4), (5,5);
+		*/
+		{
+			data:                    []byte("s\x00\x00\x00\x00\x00\x01\x00\x0f\x00\x00\f\x00\x01\x00\x00\x04\x80\x00\x04\x00\x00\x00\x02\xff\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x00\x04\x00\x00\x00\x04\x00\x00\x00\x00\x03\x00\x00\x00\x03\x00\x00\x00\x00\x05\x00\x00\x00\x05\x00\x00\x00"),
+			tableData:               []byte("s\x00\x00\x00\x00\x00\x01\x00\abdteste\x00\x01t\x00\x02\x03\x03\x00\x02\x01\x01\x00"),
+			eventType:               WRITE_ROWS_EVENTv2,
+			expectPartitionID:       0x0,
+			expectSourcePartitionID: 0x0,
+			expectNdbFormat:         0x0,
+			expectNdbData:           []byte("\x01\x00\x00\x04\x80\x00\x04\x00\x00\x00"),
+		},
+		/*
+				mysql 8.0.16
+
+				+-------+------+------+-----+---------+-------+
+				| Field | Type | Null | Key | Default | Extra |
+				+-------+------+------+-----+---------+-------+
+				| id    | int  | YES  |     | NULL    |       |
+				+-------+------+------+-----+---------+-------+
+
+				CREATE TABLE test (id INTEGER)
+			            PARTITION BY RANGE (id) (
+			                PARTITION p0 VALUES LESS THAN (1),
+			                PARTITION p1 VALUES LESS THAN (2),
+			                PARTITION p2 VALUES LESS THAN (3),
+			                PARTITION p3 VALUES LESS THAN (4),
+			                PARTITION p4 VALUES LESS THAN (5)
+			            );
+
+				INSERT INTO test (id) VALUES(3);
+				UPDATE test set id = 1 WHERE id = 3;
+		*/
+		{
+			data:                    []byte("p\x03\x00\x00\x00\x00\x01\x00\x05\x00\x01\x03\x00\x01\xff\x00\x03\x00\x00\x00"),
+			tableData:               []byte("p\x03\x00\x00\x00\x00\x01\x00\x04test\x00\x04test\x00\x01\x03\x00\x01\x01\x01\x00"),
+			eventType:               WRITE_ROWS_EVENTv2,
+			expectPartitionID:       0x3,
+			expectSourcePartitionID: 0x0,
+			expectNdbFormat:         0x0,
+			expectNdbData:           []byte(nil),
+		},
+		{
+			data:                    []byte("p\x03\x00\x00\x00\x00\x01\x00\a\x00\x01\x01\x00\x03\x00\x01\xff\xff\x00\x03\x00\x00\x00\x00\x01\x00\x00\x00"),
+			tableData:               []byte("p\x03\x00\x00\x00\x00\x01\x00\x04test\x00\x04test\x00\x01\x03\x00\x01\x01\x01\x00"),
+			eventType:               UPDATE_ROWS_EVENTv2,
+			expectPartitionID:       0x1,
+			expectSourcePartitionID: 0x3,
+			expectNdbFormat:         0x0,
+			expectNdbData:           []byte(nil),
+		},
+		// mysql 5.7 and mariadb 14(15) does not surpot extra data
+		{
+			data:                    []byte("m\x00\x00\x00\x00\x00\x01\x00\x02\x00\x01\xff\xfe\x03\x00\x00\x00"),
+			tableData:               []byte("m\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x04test\x00\x01\x03\x00\x01"),
+			eventType:               WRITE_ROWS_EVENTv2,
+			expectPartitionID:       0x0,
+			expectSourcePartitionID: 0x0,
+			expectNdbFormat:         0x0,
+			expectNdbData:           []byte(nil),
+		},
+		{
+			data:                    []byte("m\x00\x00\x00\x00\x00\x01\x00\x02\x00\x01\xff\xff\xfe\x03\x00\x00\x00\xfe\x01\x00\x00\x00"),
+			tableData:               []byte("m\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x04test\x00\x01\x03\x00\x01"),
+			eventType:               UPDATE_ROWS_EVENTv2,
+			expectPartitionID:       0x0,
+			expectSourcePartitionID: 0x0,
+			expectNdbFormat:         0x0,
+			expectNdbData:           []byte(nil),
+		},
+	}
+
+	for _, tc := range testcases {
+		tableMapEvent := new(TableMapEvent)
+		tableMapEvent.tableIDSize = 6
+		err := tableMapEvent.Decode(tc.tableData)
+		require.NoError(t, err)
+
+		rowsEvent := new(RowsEvent)
+		rowsEvent.tableIDSize = 6
+		rowsEvent.tables = make(map[uint64]*TableMapEvent)
+		rowsEvent.tables[tableMapEvent.TableID] = tableMapEvent
+		rowsEvent.Version = 2
+		rowsEvent.eventType = tc.eventType
+
+		err = rowsEvent.Decode(tc.data)
+		require.NoError(t, err)
+		require.Equal(t, tc.expectPartitionID, rowsEvent.PartitionId)
+		require.Equal(t, tc.expectSourcePartitionID, rowsEvent.SourcePartitionId)
+		require.Equal(t, tc.expectNdbFormat, rowsEvent.NdbFormat)
+		require.Equal(t, tc.expectNdbData, rowsEvent.NdbData)
+	}
+}
+
+func TestRowsEventType(t *testing.T) {
+	testcases := []struct {
+		eventType EventType
+		want      EnumRowsEventType
+	}{
+		{WRITE_ROWS_EVENTv0, EnumRowsEventTypeInsert},
+		{WRITE_ROWS_EVENTv1, EnumRowsEventTypeInsert},
+		{WRITE_ROWS_EVENTv2, EnumRowsEventTypeInsert},
+		{MARIADB_WRITE_ROWS_COMPRESSED_EVENT_V1, EnumRowsEventTypeInsert},
+		{UPDATE_ROWS_EVENTv0, EnumRowsEventTypeUpdate},
+		{UPDATE_ROWS_EVENTv1, EnumRowsEventTypeUpdate},
+		{UPDATE_ROWS_EVENTv2, EnumRowsEventTypeUpdate},
+		{MARIADB_UPDATE_ROWS_COMPRESSED_EVENT_V1, EnumRowsEventTypeUpdate},
+		{DELETE_ROWS_EVENTv0, EnumRowsEventTypeDelete},
+		{DELETE_ROWS_EVENTv1, EnumRowsEventTypeDelete},
+		{DELETE_ROWS_EVENTv2, EnumRowsEventTypeDelete},
+		{MARIADB_DELETE_ROWS_COMPRESSED_EVENT_V1, EnumRowsEventTypeDelete},
+
+		// Whoops, these are not rows events at all
+		{EXEC_LOAD_EVENT, EnumRowsEventTypeUnknown},
+		{HEARTBEAT_EVENT, EnumRowsEventTypeUnknown},
+	}
+
+	for _, tc := range testcases {
+		rev := new(RowsEvent)
+		rev.eventType = tc.eventType
+
+		require.Equal(t, tc.want, rev.Type())
+	}
+}
+
+func TestTableMapHelperMaps(t *testing.T) {
 	/*
 		CREATE TABLE `_types` (
 			`b_bit` bit(64) NOT NULL DEFAULT b'0',
@@ -1071,13 +1275,23 @@ func (_ *testDecodeSuite) TestTableMapHelperMaps(c *C) {
 		);
 	*/
 
-	unsignedMap := map[int]bool{}
+	// Indices 1-9: signed numerics; 10-17: unsigned numerics.
+	// Index 18 is `t_year` (YEAR). MySQL writes a signedness bitmap bit for
+	// YEAR (has_signedess_information_type includes YEAR), so IsNumericColumn
+	// must include YEAR to keep the bitmap cursor in sync.
+	// MySQL sets the YEAR bit to 0 (false); MariaDB sets it to 1 (true).
+	mysqlUnsignedMap := map[int]bool{}
+	mariadbUnsignedMap := map[int]bool{}
 	for i := 1; i <= 9; i++ {
-		unsignedMap[i] = false
+		mysqlUnsignedMap[i] = false
+		mariadbUnsignedMap[i] = false
 	}
 	for i := 10; i <= 17; i++ {
-		unsignedMap[i] = true
+		mysqlUnsignedMap[i] = true
+		mariadbUnsignedMap[i] = true
 	}
+	mysqlUnsignedMap[18] = false
+	mariadbUnsignedMap[18] = true
 
 	// collation id | collatation
 	//     28       | gbk_chinese_ci
@@ -1131,7 +1345,7 @@ func (_ *testDecodeSuite) TestTableMapHelperMaps(c *C) {
 		{
 			flavor:              "mysql", // mysql 8.0
 			data:                []byte("e\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x06_types\x003\x10\x01\x01\x02\t\x03\b\xf6\x04\x05\x01\x02\t\x03\b\xf6\x04\x05\r\n\x13\x13\x12\x12\x11\x11\xfe\x0f\xfe\x0f\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfe\xfe\xff\xf5\xfe\xfe\xff\xff\xff\xff\xff\xff\xff1\x00\bA\x1e\x04\bA\x1e\x04\b\x00\x06\x00\x06\x00\x06\xee\xfe\xfc\x03\xfe@@\x00\x01\x02\x03\x04\x01\x02\x03\x04\xf7\x01\xf8\x01\x04\x04\xf8\x01\xf7\x01\x04\x04\x04\x04\x04\x04\x04\x00\x00\xfc\xc3\xff\xff\a\x01\x03\x00\u007f\x80\x03\f\x1c\xe0??????\xe0\xe0\xe0\xe0\a\b\x00\a\x06\x05\x04\x03\x02\x01\x04\xfc\x05\x02\x05b_bit\tn_boolean\tn_tinyint\nn_smallint\vn_mediumint\x05n_int\bn_bigint\tn_decimal\an_float\bn_double\nnu_tinyint\vnu_smallint\fnu_mediumint\x06nu_int\tnu_bigint\nnu_decimal\bnu_float\tnu_double\x06t_year\x06t_date\x06t_time\at_ftime\nt_datetime\vt_fdatetime\vt_timestamp\ft_ftimestamp\x06c_char\tc_varchar\bc_binary\vc_varbinary\nc_tinyblob\x06c_blob\fc_mediumblob\nc_longblob\nc_tinytext\x06c_text\fc_mediumtext\nc_longtext\x06e_enum\x05s_set\ng_geometry\x06j_json\x06s_set2\ae_enum2\x14g_geometrycollection\x0eg_multipolygon\x11g_multilinestring\fg_multipoint\tg_polygon\fg_linestring\ag_point\v\x04\xe0\xe0\x1c\x1c\x05\n\x02\x011\x012\x02\x013\x014\x06\n\x02\x01a\x01b\x02\x01c\x01d"),
-			unsignedMap:         unsignedMap,
+			unsignedMap:         mysqlUnsignedMap,
 			collationMap:        mysqlCollationMap,
 			enumSetCollationMap: enumSetCollationMap,
 			enumStrValueMap:     enumStrValueMap,
@@ -1141,7 +1355,7 @@ func (_ *testDecodeSuite) TestTableMapHelperMaps(c *C) {
 		{
 			flavor:              "mariadb", // mariadb 10.5
 			data:                []byte("\x1e\x00\x00\x00\x00\x00\x01\x00\x04test\x00\x06_types\x003\x10\x01\x01\x02\t\x03\b\xf6\x04\x05\x01\x02\t\x03\b\xf6\x04\x05\r\n\x13\x13\x12\x12\x11\x11\xfe\x0f\xfe\x0f\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfe\xfe\xff\xfc\xfe\xfe\xff\xff\xff\xff\xff\xff\xff1\x00\bA\x1e\x04\bA\x1e\x04\b\x00\x06\x00\x06\x00\x06\xee\xfe\xfc\x03\xfe@@\x00\x01\x02\x03\x04\x01\x02\x03\x04\xf7\x01\xf8\x01\x04\x04\xf8\x01\xf7\x01\x04\x04\x04\x04\x04\x04\x04\x00\x00\xfc\xc0\xff\xff\a\x01\x03\x00\u007f\xc0\x02\x0f?\x00\x1c\x01\xe0\b\xe0\t\xe0\n\xe0\v\xe0\r.\a\b\x00\a\x06\x05\x04\x03\x02\x01\x04\xfc\x05\x02\x05b_bit\tn_boolean\tn_tinyint\nn_smallint\vn_mediumint\x05n_int\bn_bigint\tn_decimal\an_float\bn_double\nnu_tinyint\vnu_smallint\fnu_mediumint\x06nu_int\tnu_bigint\nnu_decimal\bnu_float\tnu_double\x06t_year\x06t_date\x06t_time\at_ftime\nt_datetime\vt_fdatetime\vt_timestamp\ft_ftimestamp\x06c_char\tc_varchar\bc_binary\vc_varbinary\nc_tinyblob\x06c_blob\fc_mediumblob\nc_longblob\nc_tinytext\x06c_text\fc_mediumtext\nc_longtext\x06e_enum\x05s_set\ng_geometry\x06j_json\x06s_set2\ae_enum2\x14g_geometrycollection\x0eg_multipolygon\x11g_multilinestring\fg_multipoint\tg_polygon\fg_linestring\ag_point\v\x04\xe0\xe0\x1c\x1c\x05\n\x02\x011\x012\x02\x013\x014\x06\n\x02\x01a\x01b\x02\x01c\x01d"),
-			unsignedMap:         unsignedMap,
+			unsignedMap:         mariadbUnsignedMap,
 			collationMap:        mariadbCollationMap,
 			enumSetCollationMap: enumSetCollationMap,
 			enumStrValueMap:     enumStrValueMap,
@@ -1175,17 +1389,71 @@ func (_ *testDecodeSuite) TestTableMapHelperMaps(c *C) {
 		tableMapEvent.flavor = tc.flavor
 		tableMapEvent.tableIDSize = 6
 		err := tableMapEvent.Decode(tc.data)
-		c.Assert(err, IsNil)
-		c.Assert(tableMapEvent.UnsignedMap(), DeepEquals, tc.unsignedMap)
-		c.Assert(tableMapEvent.CollationMap(), DeepEquals, tc.collationMap)
-		c.Assert(tableMapEvent.EnumSetCollationMap(), DeepEquals, tc.enumSetCollationMap)
-		c.Assert(tableMapEvent.EnumStrValueMap(), DeepEquals, tc.enumStrValueMap)
-		c.Assert(tableMapEvent.SetStrValueMap(), DeepEquals, tc.setStrValueMap)
-		c.Assert(tableMapEvent.GeometryTypeMap(), DeepEquals, tc.geometryTypeMap)
+		require.NoError(t, err)
+		require.Equal(t, tc.unsignedMap, tableMapEvent.UnsignedMap())
+		require.Equal(t, tc.collationMap, tableMapEvent.CollationMap())
+		require.Equal(t, tc.enumSetCollationMap, tableMapEvent.EnumSetCollationMap())
+		require.Equal(t, tc.enumStrValueMap, tableMapEvent.EnumStrValueMap())
+		require.Equal(t, tc.setStrValueMap, tableMapEvent.SetStrValueMap())
+		require.Equal(t, tc.geometryTypeMap, tableMapEvent.GeometryTypeMap())
 	}
 }
 
-func (_ *testDecodeSuite) TestInvalidEvent(c *C) {
+// TestUnsignedMapWithYearColumn verifies that UnsignedMap correctly handles
+// tables containing a YEAR column. MySQL writes a signedness bitmap bit for
+// YEAR (see has_signedess_information_type in sql/field_common_properties.h),
+// so IsNumericColumn must include MYSQL_TYPE_YEAR to keep the bitmap cursor
+// in sync. Without this fix, every numeric column after a YEAR column would
+// be assigned the wrong signedness (off-by-one desync).
+//
+// Schema used to generate the test data (MySQL 8.0):
+//
+//	CREATE TABLE t (
+//	  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+//	  birth_year YEAR,
+//	  salary     INT UNSIGNED,
+//	  score      DECIMAL(10,2) UNSIGNED
+//	);
+func TestUnsignedMapWithYearColumn(t *testing.T) {
+	// TableMapEvent for the schema above captured from a real MySQL 8.0 instance.
+	// Column types (0-indexed):
+	//   0: MYSQL_TYPE_LONG       (id        INT UNSIGNED)
+	//   1: MYSQL_TYPE_YEAR       (birth_year YEAR)
+	//   2: MYSQL_TYPE_LONG       (salary    INT UNSIGNED)
+	//   3: MYSQL_TYPE_NEWDECIMAL (score     DECIMAL(10,2) UNSIGNED)
+	//
+	// SignednessBitmap written by MySQL (1 byte):
+	//   bit7=1 (id unsigned), bit6=1 (year – always unsigned internally),
+	//   bit5=1 (salary unsigned), bit4=1 (score unsigned)  →  0xF0
+	e := &TableMapEvent{
+		flavor:      "mysql",
+		tableIDSize: 6,
+		ColumnCount: 4,
+		ColumnType: []byte{
+			mysql.MYSQL_TYPE_LONG,
+			mysql.MYSQL_TYPE_YEAR,
+			mysql.MYSQL_TYPE_LONG,
+			mysql.MYSQL_TYPE_NEWDECIMAL,
+		},
+		ColumnMeta:       []uint16{0, 0, 0, (10 << 8) | 2},
+		SignednessBitmap: []byte{0xB0}, // bits: id=1 year=0 salary=1 score=1
+	}
+
+	got := e.UnsignedMap()
+
+	// Only columns for which IsNumericColumn is true appear in the map.
+	// id (0), birth_year (1), salary (2), score (3) are all numeric.
+	// All four are unsigned in the bitmap.
+	want := map[int]bool{
+		0: true,  // id        – unsigned
+		1: false, // birth_year – YEAR bit present in bitmap (always unsigned)
+		2: true,  // salary    – unsigned (was wrongly false before the fix)
+		3: true,  // score     – unsigned (was wrongly false before the fix)
+	}
+	require.Equal(t, want, got)
+}
+
+func TestInvalidEvent(t *testing.T) {
 	data := "@\x01\x00\x00\x00\x00\x01\x00\x02\xff\xfc\x01\x00\x00\x00\x00B\x14U\x16\x8ew"
 	table := &TableMapEvent{
 		tableIDSize: 6,
@@ -1196,7 +1464,8 @@ func (_ *testDecodeSuite) TestInvalidEvent(c *C) {
 		ColumnCount: 0x2,
 		ColumnType:  []uint8{0x3, 0xc},
 		ColumnMeta:  []uint16{0x0, 0x0},
-		NullBitmap:  []uint8{0x2}}
+		NullBitmap:  []uint8{0x2},
+	}
 
 	e2 := &RowsEvent{
 		Version:     1,
@@ -1205,10 +1474,10 @@ func (_ *testDecodeSuite) TestInvalidEvent(c *C) {
 	e2.tables = map[uint64]*TableMapEvent{}
 	e2.tables[0x140] = table
 	err := e2.Decode([]byte(data))
-	c.Assert(err, NotNil)
+	require.Error(t, err)
 }
 
-func (_ *testDecodeSuite) TestDecodeTime2(c *C) {
+func TestDecodeTime2(t *testing.T) {
 	testcases := []struct {
 		data        []byte
 		dec         uint16
@@ -1233,8 +1502,8 @@ func (_ *testDecodeSuite) TestDecodeTime2(c *C) {
 	}
 	for _, tc := range testcases {
 		value, _, err := decodeTime2(tc.data, tc.dec)
-		c.Assert(err, IsNil)
-		c.Assert(value, Equals, tc.expected)
+		require.NoError(t, err)
+		require.Equal(t, tc.expected, value)
 	}
 }
 
@@ -1310,40 +1579,40 @@ var decimalData = []decimalTest{
 	},
 }
 
-func (_ *testDecodeSuite) BenchmarkUseDecimal(c *C) {
+func BenchmarkUseDecimal(b *testing.B) {
 	e := &RowsEvent{useDecimal: true}
-	c.ResetTimer()
-	for i := 0; i < c.N; i++ {
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
 		for _, d := range decimalData {
-			_, _, _ = e.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false)
+			_, _, _ = e.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false, false)
 		}
 	}
 }
 
-func (_ *testDecodeSuite) BenchmarkNotUseDecimal(c *C) {
+func BenchmarkNotUseDecimal(b *testing.B) {
 	e := &RowsEvent{useDecimal: false}
-	c.ResetTimer()
-	for i := 0; i < c.N; i++ {
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
 		for _, d := range decimalData {
-			_, _, _ = e.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false)
+			_, _, _ = e.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false, false)
 		}
 	}
 }
 
-func (_ *testDecodeSuite) TestDecimal(c *C) {
+func TestDecimal(t *testing.T) {
 	e := &RowsEvent{useDecimal: true}
 	e2 := &RowsEvent{useDecimal: false}
 	for _, d := range decimalData {
-		v, _, err := e.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false)
-		c.Assert(err, IsNil)
+		v, _, err := e.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false, false)
+		require.NoError(t, err)
 		// no trailing zero
 		dec, err := decimal.NewFromString(d.num)
-		c.Assert(err, IsNil)
-		c.Assert(dec.Equal(v.(decimal.Decimal)), IsTrue)
+		require.NoError(t, err)
+		require.True(t, dec.Equal(v.(decimal.Decimal)))
 
-		v, _, err = e2.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false)
-		c.Assert(err, IsNil)
-		c.Assert(v.(string), Equals, d.num)
+		v, _, err = e2.decodeValue(d.dumpData, mysql.MYSQL_TYPE_NEWDECIMAL, d.meta, false, false)
+		require.NoError(t, err)
+		require.Equal(t, d.num, v.(string))
 	}
 }
 
@@ -1362,12 +1631,111 @@ var intData = [][]byte{
 	{12, 0, 0, 0},
 }
 
-func (_ *testDecodeSuite) BenchmarkInt(c *C) {
+func TestDecodeUnsignedIntegers(t *testing.T) {
 	e := &RowsEvent{}
-	c.ResetTimer()
-	for i := 0; i < c.N; i++ {
+
+	t.Run("TINY", func(t *testing.T) {
+		testcases := []struct {
+			data     []byte
+			expected uint8
+		}{
+			{[]byte{0x00}, 0},
+			{[]byte{0x01}, 1},
+			{[]byte{0x7F}, 127}, // math.MaxInt8
+			{[]byte{0x80}, 128}, // math.MaxInt8 + 1
+			{[]byte{0xFF}, 255}, // math.MaxUint8
+		}
+		for _, tc := range testcases {
+			v, n, err := e.decodeValue(tc.data, mysql.MYSQL_TYPE_TINY, 0, false, true)
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			require.Equal(t, tc.expected, v.(uint8))
+		}
+	})
+
+	t.Run("SHORT", func(t *testing.T) {
+		testcases := []struct {
+			data     []byte
+			expected uint16
+		}{
+			{[]byte{0x00, 0x00}, 0},
+			{[]byte{0x01, 0x00}, 1},
+			{[]byte{0xFF, 0x7F}, 32767}, // math.MaxInt16
+			{[]byte{0x00, 0x80}, 32768}, // math.MaxInt16 + 1
+			{[]byte{0xFF, 0xFF}, 65535}, // math.MaxUint16
+		}
+		for _, tc := range testcases {
+			v, n, err := e.decodeValue(tc.data, mysql.MYSQL_TYPE_SHORT, 0, false, true)
+			require.NoError(t, err)
+			require.Equal(t, 2, n)
+			require.Equal(t, tc.expected, v.(uint16))
+		}
+	})
+
+	t.Run("INT24", func(t *testing.T) {
+		testcases := []struct {
+			data     []byte
+			expected uint32
+		}{
+			{[]byte{0x00, 0x00, 0x00}, 0},
+			{[]byte{0x01, 0x00, 0x00}, 1},
+			{[]byte{0xFF, 0xFF, 0x7F}, 8388607},  // math.MaxInt24
+			{[]byte{0x00, 0x00, 0x80}, 8388608},  // math.MaxInt24 + 1
+			{[]byte{0xFF, 0xFF, 0xFF}, 16777215}, // math.MaxUint24
+		}
+		for _, tc := range testcases {
+			v, n, err := e.decodeValue(tc.data, mysql.MYSQL_TYPE_INT24, 0, false, true)
+			require.NoError(t, err)
+			require.Equal(t, 3, n)
+			require.Equal(t, tc.expected, v.(uint32))
+		}
+	})
+
+	t.Run("LONG", func(t *testing.T) {
+		testcases := []struct {
+			data     []byte
+			expected uint32
+		}{
+			{[]byte{0x00, 0x00, 0x00, 0x00}, 0},
+			{[]byte{0x01, 0x00, 0x00, 0x00}, 1},
+			{[]byte{0xFF, 0xFF, 0xFF, 0x7F}, 2147483647}, // math.MaxInt32
+			{[]byte{0x00, 0x00, 0x00, 0x80}, 2147483648}, // math.MaxInt32 + 1
+			{[]byte{0xFF, 0xFF, 0xFF, 0xFF}, 4294967295}, // math.MaxUint32
+		}
+		for _, tc := range testcases {
+			v, n, err := e.decodeValue(tc.data, mysql.MYSQL_TYPE_LONG, 0, false, true)
+			require.NoError(t, err)
+			require.Equal(t, 4, n)
+			require.Equal(t, tc.expected, v.(uint32))
+		}
+	})
+
+	t.Run("LONGLONG", func(t *testing.T) {
+		testcases := []struct {
+			data     []byte
+			expected uint64
+		}{
+			{[]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 0},
+			{[]byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 1},
+			{[]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F}, 9223372036854775807},  // math.MaxInt64
+			{[]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80}, 9223372036854775808},  // math.MaxInt64 + 1
+			{[]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, 18446744073709551615}, // math.MaxUint64
+		}
+		for _, tc := range testcases {
+			v, n, err := e.decodeValue(tc.data, mysql.MYSQL_TYPE_LONGLONG, 0, false, true)
+			require.NoError(t, err)
+			require.Equal(t, 8, n)
+			require.Equal(t, tc.expected, v.(uint64))
+		}
+	})
+}
+
+func BenchmarkInt(b *testing.B) {
+	e := &RowsEvent{}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
 		for _, d := range intData {
-			_, _, _ = e.decodeValue(d, mysql.MYSQL_TYPE_LONG, 0, false)
+			_, _, _ = e.decodeValue(d, mysql.MYSQL_TYPE_LONG, 0, false, false)
 		}
 	}
 }

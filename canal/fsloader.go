@@ -2,13 +2,12 @@ package canal
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 
 	"github.com/BurntSushi/toml"
 	"github.com/instructure/mc-go-mysql/mysql"
 	"github.com/pingcap/errors"
-	"github.com/siddontang/go-log/log"
-	"github.com/siddontang/go/ioutil2"
 )
 
 type fsInfoLoader struct {
@@ -48,15 +47,19 @@ func (l *fsInfoLoader) Save(addr, name string, position uint32, force bool) erro
 		pos:  pos,
 	}
 
-	enc_err := e.Encode(m)
-	if enc_err != nil {
-		log.Errorf("canal save master info to file %s err %v", l.path, enc_err)
+	if err := e.Encode(m); err != nil {
+		slog.Error("canal save master info encode error", slog.String("path", l.path), slog.Any("error", err))
 	}
 
-	var err error
-	if err = ioutil2.WriteFileAtomic(l.path, buf.Bytes(), 0644); err != nil {
-		log.Errorf("canal save master info to file %s err %v", l.path, err)
+	data := buf.Bytes()
+	tmp := l.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		slog.Error("canal save master info write error", slog.String("path", l.path), slog.Any("error", err))
+		return errors.Trace(err)
 	}
-
-	return errors.Trace(err)
+	if err := os.Rename(tmp, l.path); err != nil {
+		slog.Error("canal save master info rename error", slog.String("path", l.path), slog.Any("error", err))
+		return errors.Trace(err)
+	}
+	return nil
 }
